@@ -131,6 +131,20 @@ h1 {
     background: linear-gradient(135deg, #fff, #cbd5e1);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+/* Fixed-width RPM number: digits/unit don't jump when value changes */
+#currentRpm {
+    display: inline-block;
+    min-width: 4.2ch;
+    text-align: center;
+    background: linear-gradient(135deg, #fff, #cbd5e1);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
 }
 
 .metric-value .unit {

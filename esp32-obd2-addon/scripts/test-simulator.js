@@ -2,10 +2,10 @@
  * ESP32 OBD2 Live Protocol Simulator
  * Simulates real ESP32 behavior: Wi-Fi connect event, Bluetooth pairing, and live telemetry streaming.
  * Usage: node scripts/test-simulator.js [optional_target_url]
- * Default target: https://mankind-comprised-devotion.ngrok-free.dev
+ * Default target: http://localhost:3000
  */
 
-const TARGET_URL = process.argv[2] || 'https://mankind-comprised-devotion.ngrok-free.dev';
+const TARGET_URL = process.argv[2] || 'http://localhost:3000';
 
 console.log(`\n🚗 Starting ESP32 Simulator targeting: ${TARGET_URL}\n`);
 

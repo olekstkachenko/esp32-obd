@@ -64,6 +64,7 @@
    #define SECRET_WIFI_SSID "MyCar_WiFi"              // Назва вашої точки доступу Wi-Fi
    #define SECRET_WIFI_PASSWORD "your_wifi_password"  // Пароль точки доступу
    #define SECRET_SERVER_URL "https://ваш-домен/api/obd" // Адреса сервера, обов'язково з /api/obd
+   #define SECRET_API_TOKEN "ваш_api_token"           // Той самий, що api_token на сервері
    #define SECRET_ELM_NAME "OBDII"                    // Bluetooth-ім'я сканера
    #define SECRET_ELM_PIN "1234"
    #define SECRET_ELM_MAC {0x00, 0x00, 0x00, 0x33, 0x33, 0x33} // Заглушка: замініть на MAC сканера, якщо за ім'ям не підключається
@@ -86,7 +87,7 @@ ESP32 шукає сканер у такому порядку:
 1. Скопіюйте папку `ha-addon/esp32-obd2` у директорію `/addons/` на сервері вашого Home Assistant (через Samba Share, SSH або Studio Code Server).
 2. У Home Assistant відкрийте: **Налаштування** ➡️ **Додатки** ➡️ **Магазин додатків** ➡️ натисніть `⋮` (вгорі праворуч) ➡️ **Оновити**.
 3. У розділі **Локальні додатки** оберіть **ESP32 OBD2 Telemetry & WebApp** та натисніть **Встановити**.
-4. У вкладці **Конфігурація** вкажіть ваш `telegram_bot_token` (за потреби) та натисніть **Запустити**.
+4. У вкладці **Конфігурація** вкажіть `api_token` (див. [Захист доступу](#-захист-доступу)), за потреби `telegram_bot_token` і `telegram_allowed_ids`, та натисніть **Запустити**.
 5. Увімкніть **Показувати на бічній панелі**, щоб відкривати дашборд прямо в меню Home Assistant (через Ingress)!
 6. Детальніша інструкція та конфігурація сенсорів для `configuration.yaml` — у файлі [`DOCS.md`](https://github.com/olekstkachenko/esp32-obd/blob/master/ha-addon/esp32-obd2/DOCS.md).
 
@@ -98,7 +99,7 @@ ESP32 шукає сканер у такому порядку:
    ```bash
    cd esp32-obd2-backend
    ```
-2. (За потреби) відредагуйте `docker-compose.yml` та вкажіть змінні оточення `TELEGRAM_BOT_TOKEN`.
+2. (За потреби) відредагуйте `docker-compose.yml` і створіть поруч файл `.env` зі змінними `API_TOKEN`, `TELEGRAM_BOT_TOKEN` і `TELEGRAM_ALLOWED_IDS`.
 3. Запустіть контейнер:
    ```bash
    docker-compose up -d --build
@@ -115,12 +116,28 @@ ESP32 шукає сканер у такому порядку:
 3. Створіть `.env` файл:
    ```env
    PORT=3000
+   API_TOKEN=ваш_токен_доступу
+   TELEGRAM_ALLOWED_IDS=ваш_telegram_id
    TELEGRAM_BOT_TOKEN=ваш_токен_бота
    ```
 4. Запустіть сервер: `node --env-file=.env server.js`
 
+### 🔒 Захист доступу
+
+Без токена сервер не приймає дані від ESP32 і не віддає їх вебінтерфейсу. Винятком є Home Assistant Ingress: там користувача вже перевірив сам Home Assistant.
+
+1. Згенеруйте токен (щонайменше 16 символів: латинські літери, цифри, `_` та `-`):
+   ```bash
+   node -p "crypto.randomBytes(24).toString('base64url')"
+   ```
+2. Вкажіть його на сервері: `api_token` у конфігурації додатку Home Assistant або `API_TOKEN` у `.env`.
+3. Вкажіть той самий токен у `SECRET_API_TOKEN` файлу `secrets.h` і прошийте ESP32.
+4. У браузері введіть його один раз на сторінці входу.
+
+Для Telegram вкажіть свій числовий ID у `telegram_allowed_ids` (`TELEGRAM_ALLOWED_IDS` у `.env`), кілька ID розділяйте комами. Якщо не знаєте свого ID, напишіть боту: він його покаже. У Mini App токен вводити не треба.
+
 > [!WARNING]
-> **API поки що не має авторизації.** Кожен, хто знає адресу сервера, може переглянути поїздки з GPS-треками та видалити дані. Якщо сервер доступний з інтернету (Ngrok, Cloudflare), нікому не показуйте його адресу й регулярно робіть резервні копії.
+> Прошивка шифрує HTTPS-з'єднання, але не перевіряє сертифікат сервера, тож у чужій Wi-Fi мережі токен теоретично можна перехопити. Підключайте ESP32 лише до власної точки доступу.
 
 ---
 
@@ -168,6 +185,8 @@ ESP32 шукає сканер у такому порядку:
 ---
 
 ## 📊 5. REST API Ендпоінти
+
+Усі запити до `/api` потребують заголовка `Authorization: Bearer <api_token>`.
 
 - `POST /api/obd` — приймає один запис телеметрії від ESP32.
 - `POST /api/obd/batch` — приймає масив офлайн-записів `{records: [{rpm, speed, temp, voltage, fuel_rate, fuel_src, dt}, ...]}`. `fuel_src`: `maf`, `map`, `load` або `model`.

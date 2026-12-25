@@ -1,31 +1,9 @@
-const express = require('express');
-const path = require('path');
 const config = require('./src/config');
 const db = require('./src/db');
 const bot = require('./src/bot');
 const fuelScraper = require('./src/services/fuelScraper');
 const tripService = require('./src/services/tripService');
-const apiRoutes = require('./src/routes/api');
-
-const app = express();
-
-// Middlewares
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Ngrok warning bypass middleware
-app.use((req, res, next) => {
-  res.setHeader('ngrok-skip-browser-warning', 'true');
-  next();
-});
-
-// API Routes
-app.use('/api', apiRoutes);
-
-// Health check endpoint for Docker & Monitoring
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
+const app = require('./src/app');
 
 // Start Background Services
 fuelScraper.startBackgroundFuelScraper();

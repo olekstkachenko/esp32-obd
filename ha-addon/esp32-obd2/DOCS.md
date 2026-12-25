@@ -34,6 +34,8 @@
 
 | Параметр | Тип | За замовчуванням | Опис |
 |---|---|---|---|
+| `api_token` | `password` | `""` (пусто) | **Обов'язковий.** Токен доступу для ESP32 і вебінтерфейсу: щонайменше 16 символів (латинські літери, цифри, `_`, `-`). Без нього працює лише Ingress. |
+| `telegram_allowed_ids` | `string` | `""` (пусто) | Telegram ID користувачів через кому, яким доступні бот і Mini App. Свій ID можна дізнатися, написавши боту. |
 | `telegram_bot_token` | `string` | `""` (пусто) | Токен вашого Telegram-бота, отриманий від `@BotFather`. Якщо вказано, бот надсилатиме сповіщення та звіти. |
 | `webapp_url` | `string` | `""` (пусто) | Публічний HTTPS URL вашого додатку (наприклад, ваш Ngrok-домен або Cloudflare) для відкриття WebApp у Telegram. |
 | `ngrok_authtoken` | `string` | `""` (пусто) | Ваш Auth Token від [ngrok.com](https://ngrok.com) для автоматичного запуску тунелю безпосередньо всередині Home Assistant. |
@@ -66,6 +68,7 @@
 #define SECRET_WIFI_SSID "MyCar_WiFi"              // Назва вашої точки доступу Wi-Fi
 #define SECRET_WIFI_PASSWORD "your_wifi_password"  // Пароль точки доступу
 #define SECRET_SERVER_URL "https://ваш-домен/api/obd" // Адреса сервера, обов'язково з /api/obd
+#define SECRET_API_TOKEN "ваш_api_token"           // Той самий, що api_token на сервері
 #define SECRET_ELM_NAME "OBDII"                    // Bluetooth-ім'я сканера
 #define SECRET_ELM_PIN "1234"
 #define SECRET_ELM_MAC {0x00, 0x00, 0x00, 0x33, 0x33, 0x33} // Заглушка: замініть на MAC сканера, якщо за ім'ям не підключається
@@ -91,6 +94,8 @@ sensor:
   - platform: rest
     name: "Car OBD2 Telemetry"
     resource: "http://localhost:3000/api/data"
+    headers:
+      Authorization: "Bearer ваш_api_token"
     scan_interval: 5
     json_attributes_path: "$.latest"
     json_attributes:
@@ -105,6 +110,8 @@ sensor:
   - platform: rest
     name: "Car Active Trip"
     resource: "http://localhost:3000/api/data"
+    headers:
+      Authorization: "Bearer ваш_api_token"
     scan_interval: 10
     json_attributes_path: "$.trip"
     json_attributes:
@@ -229,6 +236,8 @@ action:
 
 ## 7. Довідник REST API
 
+Усі запити потребують заголовка `Authorization: Bearer <api_token>`.
+
 | Метод | Шлях | Опис |
 |---|---|---|
 | `POST` | `/api/obd` | Приймає окремий запис телеметрії від ESP32 `{rpm, speed, temp, voltage, fuel_rate, fuel_src, dt}`. |
@@ -257,6 +266,7 @@ action:
 База даних `obd_data.db` зберігається у захищеному розділі `/data` Home Assistant. Вона **ніколи не стирається** при оновленні чи перезапуску аддону.
 
 ### ❓ ESP32 не підключається до сервера:
+- Перевірте, чи `api_token` збігається з `SECRET_API_TOKEN` у прошивці. Якщо ні, у Serial-консолі ESP32 буде «Сервер відхилив токен».
 - Перевірте, чи порт `3000` вказано у налаштуваннях аддону.
 - Якщо ESP32 підключається через домашній Wi-Fi, переконайтеся, що IP-адреса Home Assistant вказана правильно.
 - Якщо підключення йде через 4G/LTE точку доступу телефону, використовуйте зовнішній тунель (наприклад, Cloudflare Tunnel або Nabu Casa).

@@ -662,6 +662,21 @@
         </div>
     </div>
 
+    <!-- Login -->
+    <div id="loginOverlay" class="modal-overlay" style="display: none; z-index: 2000;">
+        <form class="modal-content glass-panel" style="max-width: 440px;" onsubmit="event.preventDefault(); submitLogin();">
+            <h2 style="font-size: 1.15rem; font-weight: 600; color: #fff;">🔒 Вхід</h2>
+            <div id="loginMessage" style="font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5;"></div>
+            <div class="form-group">
+                <label class="form-label" for="inputApiToken">Токен доступу (api_token):</label>
+                <input type="password" id="inputApiToken" class="form-input" autocomplete="current-password" required>
+            </div>
+            <div style="display: flex; justify-content: flex-end; margin-top: 10px;">
+                <button type="submit" class="btn-sm btn-primary">Увійти</button>
+            </div>
+        </form>
+    </div>
+
     <script>
         const tg = window.Telegram?.WebApp;
         if (tg) {
@@ -675,6 +690,84 @@
             const pathname = window.location.pathname;
             const base = pathname.endsWith('/') ? pathname : pathname.substring(0, pathname.lastIndexOf('/') + 1);
             return base + clean;
+        }
+
+        // Escapes text from the server before it goes into innerHTML or an attribute
+        function esc(value) {
+            return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+        }
+
+        // Makes a string safe to pass as an argument inside an inline onclick="..."
+        function jsArg(value) {
+            return esc(JSON.stringify(String(value ?? '')));
+        }
+
+        const TOKEN_KEY = 'obd2_api_token';
+        let apiLocked = false;
+
+        function authHeaders(token) {
+            const headers = {};
+            if (tg?.initData) headers['X-Telegram-Init-Data'] = tg.initData;
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            return headers;
+        }
+
+        // Storage access can be denied, e.g. inside the Telegram Web iframe
+        function storedToken() {
+            try { return localStorage.getItem(TOKEN_KEY); } catch (err) { return null; }
+        }
+
+        async function apiFetch(url, options = {}) {
+            if (apiLocked) throw new Error('Потрібен вхід');
+            const res = await fetch(url, {
+                ...options,
+                headers: { ...options.headers, ...authHeaders(storedToken()) }
+            });
+            if (res.status === 401 || res.status === 503) {
+                showLogin(res.status);
+                throw new Error('Потрібен вхід');
+            }
+            return res;
+        }
+
+        function showLogin(status, rejected = false) {
+            apiLocked = true;
+            document.getElementById('loginMessage').textContent = status === 503
+                ? 'На сервері не задано api_token. Вкажіть його в конфігурації сервера й перезапустіть.'
+                : rejected ? 'Токен не підійшов. Перевірте його в конфігурації сервера.'
+                : 'Введіть токен, указаний у конфігурації сервера.';
+            document.getElementById('loginOverlay').style.display = 'flex';
+        }
+
+        async function submitLogin() {
+            const token = document.getElementById('inputApiToken').value.trim();
+            // Header values are limited to Latin-1, and a valid token only uses these characters
+            if (!/^[A-Za-z0-9_-]+$/.test(token)) return showLogin(401, true);
+            try {
+                const res = await fetch(apiUrl('api/settings'), { headers: authHeaders(token) });
+                if (!res.ok) return showLogin(res.status, true);
+                localStorage.setItem(TOKEN_KEY, token);
+                location.reload();
+            } catch (err) {
+                document.getElementById('loginMessage').textContent = 'Немає зв\'язку із сервером. Спробуйте ще раз.';
+            }
+        }
+
+        // Downloads cannot carry auth headers, so the server issues a link valid for one minute
+        async function downloadFile(path, query = '') {
+            try {
+                const res = await apiFetch(apiUrl('api/download-ticket'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path })
+                });
+                const { ticket } = await res.json();
+                const url = new URL(apiUrl(`api${path}?ticket=${ticket}${query}`), location.href).href;
+                if (tg?.initData) tg.openLink(url);
+                else location.href = url;
+            } catch (err) {
+                alert('Не вдалося завантажити файл: ' + err.message);
+            }
         }
 
         let currentTab = 'live';
@@ -797,7 +890,7 @@
         // Settings (Fuel Price & Selected Station)
         async function loadSettings() {
             try {
-                const res = await fetch(apiUrl('api/settings'));
+                const res = await apiFetch(apiUrl('api/settings'));
                 const data = await res.json();
                 if (data.fuel_price) {
                     document.getElementById('globalFuelPriceInput').value = Number(data.fuel_price).toFixed(2);
@@ -820,7 +913,7 @@
 
             document.getElementById('globalFuelPriceInput').value = Number(inputVal).toFixed(2);
             try {
-                await fetch(apiUrl('api/settings'), {
+                await apiFetch(apiUrl('api/settings'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
@@ -836,7 +929,7 @@
         async function resetAllData() {
             if (!confirm('Очистити всі тестові записи телеметрії та історію поїздок з бази? (Логи ESP32 залишаться)')) return;
             try {
-                await fetch(apiUrl('api/reset-data'), { method: 'POST' });
+                await apiFetch(apiUrl('api/reset-data'), { method: 'POST' });
                 fetchLatest();
                 fetchHistory();
                 if (currentTab === 'trips') loadTrips();
@@ -849,7 +942,7 @@
         async function fetchLatest() {
             if (currentTab !== 'live') return;
             try {
-                const res = await fetch(apiUrl('api/data'));
+                const res = await apiFetch(apiUrl('api/data'));
                 const data = await res.json();
                 
                 const isStale = Boolean(data.is_stale);
@@ -891,7 +984,7 @@
         async function fetchHistory() {
             if (currentTab !== 'live') return;
             try {
-                const res = await fetch(apiUrl('api/history'));
+                const res = await apiFetch(apiUrl('api/history'));
                 const data = await res.json();
                 const labels = data.map(d => d.timestamp);
                 speedChart.data.labels = labels;
@@ -996,7 +1089,7 @@
             listEl.innerHTML = '<div class="empty-state">⏳ Завантаження архіву...</div>';
             
             try {
-                const res = await fetch(apiUrl('api/trips'));
+                const res = await apiFetch(apiUrl('api/trips'));
                 const trips = await res.json();
 
                 if (!trips || trips.length === 0) {
@@ -1144,7 +1237,7 @@
 
         async function openTripDetails(tripId) {
             try {
-                const res = await fetch(apiUrl(`api/trips/${tripId}`));
+                const res = await apiFetch(apiUrl(`api/trips/${tripId}`));
                 const data = await res.json();
                 const trip = data.trip;
                 const records = data.records;
@@ -1232,7 +1325,7 @@
 
                     const gpxBtn = document.getElementById('btnModalGpx');
                     if (gpxBtn) {
-                        gpxBtn.onclick = () => window.open(apiUrl(`api/trips/${trip.id}/gpx`), '_blank');
+                        gpxBtn.onclick = () => downloadFile(`/trips/${trip.id}/gpx`);
                     }
 
                     setTimeout(() => {
@@ -1411,7 +1504,7 @@
         async function deleteTrip(tripId) {
             if (!confirm('Видалити цю поїздку з історії?')) return;
             try {
-                await fetch(apiUrl(`api/trips/${tripId}`), { method: 'DELETE' });
+                await apiFetch(apiUrl(`api/trips/${tripId}`), { method: 'DELETE' });
                 loadTrips();
             } catch (err) {
                 alert('Помилка видалення');
@@ -1421,7 +1514,7 @@
         async function finishTrip() {
             if (!confirm('Завершити поточну активну поїздку та перенести її в архів?')) return;
             try {
-                await fetch(apiUrl('api/trips/finish'), { method: 'POST' });
+                await apiFetch(apiUrl('api/trips/finish'), { method: 'POST' });
                 document.getElementById('tripDist').innerText = '0.0';
                 document.getElementById('tripAvgSpeed').innerText = '0';
                 document.getElementById('tripMaxSpeed').innerText = '0';
@@ -1454,7 +1547,7 @@
             container.innerHTML = '<div class="empty-state">⏳ Отримання цін з АЗС...</div>';
 
             try {
-                const res = await fetch(apiUrl('api/fuel-prices'));
+                const res = await apiFetch(apiUrl('api/fuel-prices'));
                 const stations = await res.json();
 
                 if (!stations || stations.length === 0) {
@@ -1482,7 +1575,7 @@
                             <div class="station-brand-header">
                                 <div class="station-logo-badge">
                                     <span>${icon}</span>
-                                    <span>${s.station}</span>
+                                    <span>${esc(s.station)}</span>
                                 </div>
                                 <span class="fuel-badge-tag">А-95</span>
                             </div>
@@ -1497,7 +1590,7 @@
                             </div>
 
                             <button class="btn-apply-price ${isSelected ? 'btn-applied' : ''}" 
-                                onclick="applyStationPrice(${s.price}, '${s.station}')">
+                                onclick="applyStationPrice(${Number(s.price)}, ${jsArg(s.station)})">
                                 ${isSelected ? '✓ Вибрано' : '🎯 Застосувати'}
                             </button>
                         </div>
@@ -1544,7 +1637,7 @@
         }
 
         async function calibrationRequest(path, options) {
-            const res = await fetch(apiUrl(path), options);
+            const res = await apiFetch(apiUrl(path), options);
             const data = await res.json();
             if (!res.ok) throw new Error(data.error);
             renderCalibration(data);
@@ -1597,7 +1690,7 @@
             btn.innerText = '⏳ Оновлюємо...';
 
             try {
-                await fetch(apiUrl('api/fuel-prices/refresh'), { method: 'POST' });
+                await apiFetch(apiUrl('api/fuel-prices/refresh'), { method: 'POST' });
                 await loadGasStations();
             } catch (err) {
                 alert('Помилка оновлення');
@@ -1618,7 +1711,7 @@
                 const logCountEl = document.getElementById('diagLogCount');
                 if (logCountEl) logCountEl.innerText = '0 логів';
 
-                await fetch(apiUrl('api/device/logs'), { method: 'DELETE' });
+                await apiFetch(apiUrl('api/device/logs'), { method: 'DELETE' });
                 await fetchDeviceStatus();
             } catch (err) {
                 alert('Помилка очищення логів');
@@ -1627,7 +1720,7 @@
 
         async function fetchDeviceStatus() {
             try {
-                const res = await fetch(apiUrl('api/device/status'));
+                const res = await apiFetch(apiUrl('api/device/status'));
                 const data = await res.json();
                 const logsEl = document.getElementById('espLogsConsole');
                 const fullLogsEl = document.getElementById('fullLogsConsole');
@@ -1712,7 +1805,7 @@
                                 timeStr = new Date(l.iso).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
                             } catch(e) {}
                         }
-                        return `<div style="color: ${color}; margin-bottom: 3px;">[${timeStr}] ${prefix} ${l.message}</div>`;
+                        return `<div style="color: ${color}; margin-bottom: 3px;">[${esc(timeStr)}] ${prefix} ${esc(l.message)}</div>`;
                     }).join('');
 
                     if (logsEl) {
@@ -1748,7 +1841,7 @@
 
         async function loadAnalytics() {
             try {
-                const res = await fetch(apiUrl(`api/analytics?period=${currentAnalyticsPeriod}`));
+                const res = await apiFetch(apiUrl(`api/analytics?period=${currentAnalyticsPeriod}`));
                 const data = await res.json();
 
                 const sum = data.summary || {};
@@ -1885,7 +1978,7 @@
         }
 
         function exportAnalyticsCsv() {
-            window.open(apiUrl(`api/analytics/export/csv?period=${currentAnalyticsPeriod}`), '_blank');
+            downloadFile('/analytics/export/csv', `&period=${currentAnalyticsPeriod}`);
         }
 
         function switchModalSubTab(tab) {
@@ -1923,7 +2016,7 @@
 
         async function loadOdometer() {
             try {
-                const res = await fetch(apiUrl('api/service/odometer'));
+                const res = await apiFetch(apiUrl('api/service/odometer'));
                 const data = await res.json();
                 if (data.success) {
                     cachedOdometer = data.current_odometer;
@@ -1939,7 +2032,7 @@
 
         async function loadReportsSummary(period = 'month') {
             try {
-                const res = await fetch(apiUrl(`api/reports/summary?period=${period}`));
+                const res = await apiFetch(apiUrl(`api/reports/summary?period=${period}`));
                 const data = await res.json();
                 if (data.success) {
                     document.getElementById('reportTotalCost').textContent = Math.round(data.total_cost_uah).toLocaleString('uk-UA');
@@ -1962,12 +2055,12 @@
         }
 
         function downloadReportCsv() {
-            window.open(apiUrl(`api/analytics/export/csv?period=${currentReportsPeriod}`), '_blank');
+            downloadFile('/analytics/export/csv', `&period=${currentReportsPeriod}`);
         }
 
         async function sendReportToTelegram() {
             try {
-                const res = await fetch(apiUrl('api/reports/telegram-summary'), {
+                const res = await apiFetch(apiUrl('api/reports/telegram-summary'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ period: currentReportsPeriod })
@@ -1986,7 +2079,7 @@
         async function loadServiceItems() {
             const container = document.getElementById('serviceGrid');
             try {
-                const res = await fetch(apiUrl('api/service/items'));
+                const res = await apiFetch(apiUrl('api/service/items'));
                 const data = await res.json();
                 if (!data.success || !data.items || data.items.length === 0) {
                     container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;"><div class="icon">🔧</div><div>Немає регламентних робіт. Додайте перший запис!</div></div>`;
@@ -2015,9 +2108,9 @@
                         <div class="service-card ${statusClass}">
                             <div class="service-card-header">
                                 <div class="service-title-wrap">
-                                    <span class="service-icon">${item.icon || '🔧'}</span>
+                                    <span class="service-icon">${esc(item.icon || '🔧')}</span>
                                     <div>
-                                        <div class="service-title">${item.title}</div>
+                                        <div class="service-title">${esc(item.title)}</div>
                                         <div class="service-interval-tag">Кожні ${Number(item.interval_km).toLocaleString('uk-UA')} км / ${item.interval_months || 12} міс</div>
                                     </div>
                                 </div>
@@ -2043,14 +2136,14 @@
                                     <div class="service-meta-label">Дата заміни:</div>
                                     <div class="service-meta-val">${lastDateFormatted}</div>
                                 </div>
-                                ${item.notes ? `<div style="grid-column: 1/-1; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px; font-size: 0.75rem; color: #94a3b8;"><b>Специфікація:</b> ${item.notes}</div>` : ''}
+                                ${item.notes ? `<div style="grid-column: 1/-1; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px; font-size: 0.75rem; color: #94a3b8;"><b>Специфікація:</b> ${esc(item.notes)}</div>` : ''}
                             </div>
 
                             <div class="service-card-actions">
-                                <button class="btn-replace-action" onclick="openReplaceModal(${item.id}, '${item.title.replace(/'/g, "\\'")}', ${item.current_odometer})">
+                                <button class="btn-replace-action" onclick="openReplaceModal(${item.id}, ${jsArg(item.title)}, ${item.current_odometer})">
                                     ✅ Позначити заміну
                                 </button>
-                                <button class="btn-del-item" title="Видалити регламент" onclick="deleteServiceItem(${item.id}, '${item.title.replace(/'/g, "\\'")}')">
+                                <button class="btn-del-item" title="Видалити регламент" onclick="deleteServiceItem(${item.id}, ${jsArg(item.title)})">
                                     🗑️
                                 </button>
                             </div>
@@ -2066,7 +2159,7 @@
             const tbody = document.getElementById('serviceLogsTableBody');
             const countBadge = document.getElementById('serviceLogsCount');
             try {
-                const res = await fetch(apiUrl('api/service/logs'));
+                const res = await apiFetch(apiUrl('api/service/logs'));
                 const data = await res.json();
                 if (!data.success || !data.logs || data.logs.length === 0) {
                     tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-secondary); padding: 24px;">Історія замін порожня. Позначте першу заміну для збереження запису!</td></tr>`;
@@ -2083,10 +2176,10 @@
                     return `
                         <tr>
                             <td style="white-space: nowrap; color: #94a3b8;">${dateStr}</td>
-                            <td style="font-weight: 600;">${log.title}</td>
+                            <td style="font-weight: 600;">${esc(log.title)}</td>
                             <td style="white-space: nowrap;">${odoStr}</td>
                             <td style="white-space: nowrap;">${costStr}</td>
-                            <td style="color: #cbd5e1;">${log.notes || '<span style="color: var(--text-secondary);">-</span>'}</td>
+                            <td style="color: #cbd5e1;">${esc(log.notes) || '<span style="color: var(--text-secondary);">-</span>'}</td>
                         </tr>
                     `;
                 }).join('');
@@ -2112,7 +2205,7 @@
                 return;
             }
             try {
-                const res = await fetch(apiUrl('api/service/odometer'), {
+                const res = await apiFetch(apiUrl('api/service/odometer'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ odometer_base: val })
@@ -2155,7 +2248,7 @@
             }
 
             try {
-                const res = await fetch(apiUrl(`api/service/items/${itemId}/replace`), {
+                const res = await apiFetch(apiUrl(`api/service/items/${itemId}/replace`), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2211,7 +2304,7 @@
             }
 
             try {
-                const res = await fetch(apiUrl('api/service/items'), {
+                const res = await apiFetch(apiUrl('api/service/items'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2239,7 +2332,7 @@
         async function deleteServiceItem(id, title) {
             if (!confirm(`Ви дійсно бажаєте видалити регламентний пункт "${title}"?`)) return;
             try {
-                const res = await fetch(apiUrl(`api/service/items/${id}`), { method: 'DELETE' });
+                const res = await apiFetch(apiUrl(`api/service/items/${id}`), { method: 'DELETE' });
                 const data = await res.json();
                 if (data.success) {
                     loadServiceItems();

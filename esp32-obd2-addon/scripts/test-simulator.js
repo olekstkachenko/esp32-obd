@@ -1,11 +1,12 @@
 /**
  * ESP32 OBD2 Live Protocol Simulator
  * Simulates real ESP32 behavior: Wi-Fi connect event, Bluetooth pairing, and live telemetry streaming.
- * Usage: node scripts/test-simulator.js [optional_target_url]
- * Default target: https://mankind-comprised-devotion.ngrok-free.dev
+ * Usage: API_TOKEN=... node scripts/test-simulator.js [optional_target_url]
+ * Default target: http://localhost:3000
  */
 
-const TARGET_URL = process.argv[2] || 'https://mankind-comprised-devotion.ngrok-free.dev';
+const TARGET_URL = process.argv[2] || 'http://localhost:3000';
+const AUTH_HEADER = `Bearer ${process.env.API_TOKEN || ''}`;
 
 console.log(`\n🚗 Starting ESP32 Simulator targeting: ${TARGET_URL}\n`);
 
@@ -27,6 +28,7 @@ async function sendLog(message, level = 'info', bt_status = 'connected', extra =
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Authorization': AUTH_HEADER,
         'User-Agent': 'ESP32-OBD2-Simulator',
         'ngrok-skip-browser-warning': 'true'
       },
@@ -47,6 +49,7 @@ async function sendTelemetry(rpm, speed, temp, volt, fuel) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Authorization': AUTH_HEADER,
         'User-Agent': 'ESP32-OBD2-Simulator',
         'ngrok-skip-browser-warning': 'true'
       },

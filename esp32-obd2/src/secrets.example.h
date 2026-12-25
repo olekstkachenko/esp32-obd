@@ -12,6 +12,8 @@
 
 // --- Server Details ---
 #define SECRET_SERVER_URL "https://your-domain.ngrok-free.app/api/obd"
+// Must match api_token in the server configuration (16+ characters: A-Z a-z 0-9 _ -)
+#define SECRET_API_TOKEN "your_api_token"
 
 // --- ELM327 Bluetooth Scanner Configuration ---
 #define SECRET_ELM_NAME "OBDII"

@@ -1,5 +1,6 @@
 const { Telegraf } = require('telegraf');
 const config = require('./config');
+const { isTelegramUserAllowed } = require('./auth');
 
 let bot = null;
 
@@ -11,12 +12,21 @@ function initBot() {
 
   bot = new Telegraf(config.TELEGRAM_BOT_TOKEN);
 
+  bot.use((ctx, next) => {
+    if (ctx.from && isTelegramUserAllowed(ctx.from.id)) return next();
+    if (ctx.from && ctx.message) {
+      return ctx.reply(`⛔ Доступ закрито. Ваш Telegram ID: ${ctx.from.id}\nЯкщо це ваш бот, додайте цей ID у параметр telegram_allowed_ids і перезапустіть сервер.`);
+    }
+  });
+
   bot.start((ctx) => {
-    const webAppUrl = config.WEBAPP_URL || 'https://mankind-comprised-devotion.ngrok-free.dev';
+    if (!config.WEBAPP_URL) {
+      return ctx.reply('🚗 Вітаю! Щоб відкривати графіки з Telegram, вкажіть адресу сервера в параметрі webapp_url.');
+    }
     ctx.reply('🚗 Вітаю в OBD2 Дашборді! Натисніть кнопку нижче, щоб відкрити графіки:', {
       reply_markup: {
         inline_keyboard: [
-          [{ text: '📊 Відкрити OBD2 Графіки', web_app: { url: webAppUrl } }]
+          [{ text: '📊 Відкрити OBD2 Графіки', web_app: { url: config.WEBAPP_URL } }]
         ]
       }
     });

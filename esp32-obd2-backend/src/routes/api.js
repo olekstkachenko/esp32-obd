@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const tripService = require('../services/tripService');
 const fuelScraper = require('../services/fuelScraper');
+const fuelCalibration = require('../services/fuelCalibration');
 
 // In-Memory Ring Buffer for ESP32 Diagnostic Logs
 const MAX_LOGS = 200;
@@ -85,7 +86,7 @@ let volatileLiveData = null;
 
 // 2. Single OBD Record Ingestion from ESP32
 router.post('/obd', async (req, res) => {
-  const { rpm = 0, speed = 0, temp = 0, voltage = 0, fuel_rate = 0, dt, lat, lon, alt, sat } = req.body || {};
+  const { rpm = 0, speed = 0, temp = 0, voltage = 0, fuel_rate = 0, fuel_src, dt, lat, lon, alt, sat } = req.body || {};
   const now = Date.now();
   
   const cleanRpm = Math.max(0, Math.min(10000, Number(rpm) || 0));
@@ -98,9 +99,11 @@ router.post('/obd', async (req, res) => {
   const cleanAlt = (alt !== undefined && alt !== null && !isNaN(alt)) ? Number(alt) : null;
   const cleanSat = (sat !== undefined && sat !== null && !isNaN(sat)) ? parseInt(sat, 10) : null;
 
-  volatileLiveData = { rpm: cleanRpm, speed: cleanSpeed, temp: cleanTemp, voltage: cleanVolt, fuel_rate: cleanFuel, timestamp: new Date().toISOString() };
-
   try {
+    const factors = await fuelCalibration.getFactors();
+    const calibratedRate = fuelCalibration.computeFuel({ speed: cleanSpeed, fuelRate: cleanFuel, dt: 0, source: fuel_src }, factors).fuelRate;
+    volatileLiveData = { rpm: cleanRpm, speed: cleanSpeed, temp: cleanTemp, voltage: cleanVolt, fuel_rate: calibratedRate, timestamp: new Date().toISOString() };
+
     let tripId = tripService.getCurrentTripId();
     if (!tripId) {
       if (cleanRpm === 0 && cleanSpeed === 0) {
@@ -122,10 +125,12 @@ router.post('/obd', async (req, res) => {
 
     await db.runAsync(
       `INSERT INTO obd_records (trip_id, rpm, speed, temp, voltage, fuel_rate, lat, lon, alt, sat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [tripId, cleanRpm, cleanSpeed, cleanTemp, cleanVolt, cleanFuel, cleanLat, cleanLon, cleanAlt, cleanSat]
+      [tripId, cleanRpm, cleanSpeed, cleanTemp, cleanVolt, calibratedRate, cleanLat, cleanLon, cleanAlt, cleanSat]
     );
 
-    await tripService.updateTripStats(tripId, cleanSpeed, cleanFuel, timeDiffSeconds);
+    const fuel = fuelCalibration.computeFuel({ speed: cleanSpeed, fuelRate: cleanFuel, dt: timeDiffSeconds, source: fuel_src }, factors);
+    await tripService.updateTripStats(tripId, cleanSpeed, fuel.liters, timeDiffSeconds);
+    await fuelCalibration.addToCounters([fuel]);
     res.status(201).json({ success: true, tripId });
   } catch (err) {
     console.error('[API /obd] Error:', err.message);
@@ -141,14 +146,16 @@ router.post('/obd/batch', async (req, res) => {
   }
 
   try {
+    const factors = await fuelCalibration.getFactors();
     if (records.length > 0) {
       const last = records[records.length - 1];
+      const lastFuelRate = Math.max(0, Math.min(100, Number(last.fuel_rate || last.fuel) || 0));
       volatileLiveData = { 
         rpm: Math.max(0, Math.min(10000, Number(last.rpm) || 0)), 
         speed: Math.max(0, Math.min(185, Number(last.speed) || 0)), 
         temp: Math.max(-50, Math.min(150, Number(last.temp) || 0)), 
         voltage: Math.max(0, Math.min(30, Number(last.voltage || last.volt) || 0)), 
-        fuel_rate: Math.max(0, Math.min(100, Number(last.fuel_rate || last.fuel) || 0)), 
+        fuel_rate: fuelCalibration.computeFuel({ speed: 0, fuelRate: lastFuelRate, dt: 0, source: last.fuel_src }, factors).fuelRate,
         timestamp: new Date().toISOString() 
       };
     }
@@ -166,6 +173,7 @@ router.post('/obd/batch', async (req, res) => {
     let totalAddedDist = 0;
     let totalAddedFuel = 0;
     let batchMaxSpeed = 0;
+    const fuels = [];
 
     await new Promise((resolve, reject) => {
       db.serialize(() => {
@@ -186,16 +194,12 @@ router.post('/obd/batch', async (req, res) => {
 
           if (speed > batchMaxSpeed) batchMaxSpeed = speed;
 
-          const dist = (speed > 0) ? (speed * (dt / 3600.0)) : 0;
-          totalAddedDist += dist;
+          const computed = fuelCalibration.computeFuel({ speed, fuelRate: fuel, dt, source: r.fuel_src }, factors);
+          fuels.push(computed);
+          totalAddedDist += computed.distance;
+          totalAddedFuel += computed.liters;
 
-          if (fuel > 0) {
-            totalAddedFuel += fuel * (dt / 3600.0);
-          } else if (dist > 0) {
-            totalAddedFuel += (dist * 7.5) / 100.0;
-          }
-
-          stmt.run(tripId, rpm, speed, temp, volt, fuel, lat, lon, alt, sat);
+          stmt.run(tripId, rpm, speed, temp, volt, computed.fuelRate, lat, lon, alt, sat);
         }
 
         stmt.finalize();
@@ -219,6 +223,8 @@ router.post('/obd/batch', async (req, res) => {
         );
       });
     });
+
+    await fuelCalibration.addToCounters(fuels);
 
     // Update lastRecordTime so subsequent single /obd records have clean dt
     tripService.setLastRecordTime(Date.now());
@@ -508,6 +514,43 @@ router.post('/settings', async (req, res) => {
       );
     }
     res.json({ success: true, fuel_price: price.toFixed(2) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 11.1 Fuel Calibration by Refuels (full tank to full tank)
+router.get('/fuel/calibration', async (req, res) => {
+  try {
+    res.json(await fuelCalibration.getStatus());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/refuels', async (req, res) => {
+  const { liters, is_full } = req.body || {};
+  const amount = Number(liters);
+  if (!Number.isFinite(amount) || amount < 1 || amount > 150) {
+    return res.status(400).json({ error: 'Invalid liters. Must be a number between 1 and 150.' });
+  }
+  if (typeof is_full !== 'boolean') {
+    return res.status(400).json({ error: 'is_full must be true or false.' });
+  }
+  try {
+    await fuelCalibration.addRefuel(amount, is_full);
+    res.status(201).json(await fuelCalibration.getStatus());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/refuels/:id', async (req, res) => {
+  try {
+    if (!(await fuelCalibration.deleteRefuel(req.params.id))) {
+      return res.status(404).json({ error: 'Refuel not found' });
+    }
+    res.json(await fuelCalibration.getStatus());
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

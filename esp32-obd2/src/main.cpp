@@ -51,10 +51,15 @@ void readGps() {
 }
 #endif
 
+#ifndef SECRET_API_TOKEN
+#error "Add SECRET_API_TOKEN to secrets.h: it must match api_token in the server configuration"
+#endif
+
 // --- Configuration loaded from secrets.h (ignored in Git) ---
 const char* ssid = SECRET_WIFI_SSID;
 const char* password = SECRET_WIFI_PASSWORD;
 const char* serverUrlBase = SECRET_SERVER_URL;
+const char* apiToken = SECRET_API_TOKEN;
 const char* elmName = SECRET_ELM_NAME;
 const char* elmPin = SECRET_ELM_PIN;
 uint8_t elmMac[6] = SECRET_ELM_MAC;
@@ -211,6 +216,7 @@ bool sendHttpPost(const String& url, const String& jsonPayload, int& outCode) {
 
     http.addHeader("Content-Type", "application/json");
     http.addHeader("User-Agent", "ESP32-OBD2-Pajero4");
+    http.addHeader("Authorization", "Bearer " + String(apiToken));
     http.addHeader("ngrok-skip-browser-warning", "true");
 
     outCode = http.POST(jsonPayload);
@@ -236,12 +242,19 @@ bool sendHttpPost(const String& url, const String& jsonPayload, int& outCode) {
     http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("User-Agent", "ESP32-OBD2-Pajero4");
+    http.addHeader("Authorization", "Bearer " + String(apiToken));
     http.addHeader("ngrok-skip-browser-warning", "true");
 
     outCode = http.POST(jsonPayload);
     DEBUG_PORT.printf("📡 [HTTP Plain] Code: %d (%s) | Free RAM: %d KB (MaxBlock: %d KB)\n", 
                       outCode, http.errorToString(outCode).c_str(), (int)(ESP.getFreeHeap() / 1024), (int)(ESP.getMaxAllocHeap() / 1024));
     http.end();
+  }
+
+  if (outCode == 401) {
+    DEBUG_PORT.println("🔒 Сервер відхилив токен: SECRET_API_TOKEN у secrets.h не збігається з api_token на сервері");
+  } else if (outCode == 503) {
+    DEBUG_PORT.println("🔒 Сервер недоступний або на ньому не задано api_token");
   }
 
   return (outCode >= 200 && outCode < 300);

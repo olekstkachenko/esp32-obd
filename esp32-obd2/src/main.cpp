@@ -14,6 +14,8 @@
 #include <FS.h>
 #include <SPIFFS.h>
 
+#include "fuel_model.h"
+
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
@@ -126,6 +128,7 @@ struct OBDRecord {
   float alt;
   int sat;
   bool hasGps;
+  FuelSource fuelSrc;
 };
 
 struct LogEntry {
@@ -340,13 +343,14 @@ void flushBufferToServer() {
     if (dataMutex) xSemaphoreGive(dataMutex);
 
     String jsonPayload;
-    jsonPayload.reserve(192);
+    jsonPayload.reserve(224);
     jsonPayload = "{";
     jsonPayload += "\"rpm\":" + String(r.rpm, 1) + ",";
     jsonPayload += "\"speed\":" + String(r.speed, 1) + ",";
     jsonPayload += "\"temp\":" + String(r.temp, 1) + ",";
     jsonPayload += "\"voltage\":" + String(r.volt, 1) + ",";
-    jsonPayload += "\"fuel_rate\":" + String(r.fuel, 1) + ",";
+    jsonPayload += "\"fuel_rate\":" + String(r.fuel, 2) + ",";
+    jsonPayload += "\"fuel_src\":\"" + String(fuelSourceName(r.fuelSrc)) + "\",";
     jsonPayload += "\"dt\":" + String(r.dt, 2);
     if (r.hasGps) {
       jsonPayload += ",\"lat\":" + String(r.lat, 6);
@@ -383,7 +387,7 @@ void flushBufferToServer() {
     if (chunk.empty()) break;
 
     String jsonPayload;
-    jsonPayload.reserve(chunk.size() * 110 + 32);
+    jsonPayload.reserve(chunk.size() * 130 + 32);
     jsonPayload = "{\"records\":[";
     for (size_t i = 0; i < chunk.size(); i++) {
       const auto& r = chunk[i];
@@ -392,7 +396,8 @@ void flushBufferToServer() {
                      ",\"speed\":" + String(r.speed, 1) +
                      ",\"temp\":" + String(r.temp, 1) +
                      ",\"voltage\":" + String(r.volt, 1) +
-                     ",\"fuel_rate\":" + String(r.fuel, 1) +
+                     ",\"fuel_rate\":" + String(r.fuel, 2) +
+                     ",\"fuel_src\":\"" + String(fuelSourceName(r.fuelSrc)) + "\"" +
                      ",\"dt\":" + String(r.dt, 2);
       if (r.hasGps) {
         jsonPayload += ",\"lat\":" + String(r.lat, 6);
@@ -728,8 +733,19 @@ void loop() {
   enum ObdQueryState {
     STATE_RPM,
     STATE_SPEED,
-    STATE_COOLANT,
-    STATE_VOLT
+    STATE_AIR,
+    STATE_SLOW
+  };
+
+  // Slowly changing values, polled one at a time between the fast ones
+  enum SlowQuery {
+    SLOW_PIDS,
+    SLOW_COOLANT,
+    SLOW_VOLT,
+    SLOW_IAT,
+    SLOW_STFT,
+    SLOW_LTFT,
+    SLOW_COUNT
   };
 
   static ObdQueryState obdState = STATE_RPM;
@@ -738,6 +754,15 @@ void loop() {
   static float liveTemp = 0.0f;
   static float liveVolt = 0.0f;
   static float liveFuel = 0.0f;
+
+  static int slowQuery = SLOW_PIDS;
+  static uint32_t pidMask = 0;                // 0 = the engine ECU has not reported its PIDs yet
+  static FuelSource sensorSource = FUEL_MODEL; // best source this ECU offers
+  static float liveAir = 0.0f;                // raw MAF g/s, MAP kPa or load %, depending on sensorSource
+  static unsigned long lastValidAirTime = 0;
+  static float liveIat = 25.0f;
+  static float liveStft = 0.0f;
+  static float liveLtft = 0.0f;
 
   static unsigned long lastValidRpmTime = 0;
   static unsigned long lastValidSpeedTime = 0;
@@ -783,51 +808,93 @@ void loop() {
               lastValidSpeedTime = millis();
             }
           }
-          // Prioritize coolant/voltage when engine is stopped, or query every 2.5s while driving
-          if (!engineRunning || (millis() - lastSlowQuery > 2500)) {
-            obdState = STATE_COOLANT;
-          } else {
-            obdState = STATE_RPM;
-          }
+          obdState = STATE_AIR;
         } else if (myELM327.nb_rx_state != ELM_GETTING_MSG) {
           // Keep previous speed during brief communication hiccups; expire after 4s
           if (millis() - lastValidSpeedTime > 4000) {
             liveSpeed = 0.0f;
           }
-          if (!engineRunning || (millis() - lastSlowQuery > 2500)) {
-            obdState = STATE_COOLANT;
-          } else {
-            obdState = STATE_RPM;
-          }
+          obdState = STATE_AIR;
         }
         break;
       }
 
-      case STATE_COOLANT: {
-        float t = myELM327.engineCoolantTemp();
+      case STATE_AIR: {
+        // One slow value per 700 ms while driving, back to back when the engine is stopped
+        bool slowDue = !engineRunning || (millis() - lastSlowQuery > 700);
+        ObdQueryState nextState = slowDue ? STATE_SLOW : STATE_RPM;
+
+        if (sensorSource == FUEL_MODEL) {
+          obdState = nextState;
+          break;
+        }
+
+        float a = 0.0f;
+        switch (sensorSource) {
+          case FUEL_MAF: a = myELM327.mafRate(); break;
+          case FUEL_MAP: a = myELM327.manifoldPressure(); break;
+          default:       a = myELM327.engineLoad(); break;
+        }
         if (myELM327.nb_rx_state == ELM_SUCCESS) {
-          if (!isnan(t) && t > -40.0f && t < 150.0f) {
-            liveTemp = t;
+          if (!isnan(a) && a > 0.0f) {
+            liveAir = a;
+            lastValidAirTime = millis();
           }
-          obdState = STATE_VOLT;
+          obdState = nextState;
         } else if (myELM327.nb_rx_state != ELM_GETTING_MSG) {
-          obdState = STATE_VOLT;
+          obdState = nextState;
         }
         break;
       }
 
-      case STATE_VOLT: {
-        float v = myELM327.batteryVoltage();
-        if (myELM327.nb_rx_state == ELM_SUCCESS) {
-          if (!isnan(v) && v > 5.0f && v < 20.0f) {
-            liveVolt = v;
-          }
-          lastSlowQuery = millis();
-          obdState = STATE_RPM;
-        } else if (myELM327.nb_rx_state != ELM_GETTING_MSG) {
-          lastSlowQuery = millis();
-          obdState = STATE_RPM;
+      case STATE_SLOW: {
+        // Skip what is already known or not reported by this ECU
+        bool useTrims = (sensorSource == FUEL_MAF || sensorSource == FUEL_LOAD);
+        bool needed = true;
+        switch (slowQuery) {
+          case SLOW_PIDS: needed = (pidMask == 0); break;
+          case SLOW_IAT:  needed = (sensorSource == FUEL_MAP) && pidInMask(pidMask, 0x0F); break;
+          case SLOW_STFT: needed = useTrims && pidInMask(pidMask, 0x06); break;
+          case SLOW_LTFT: needed = useTrims && pidInMask(pidMask, 0x07); break;
+          default: break;
         }
+        if (!needed) {
+          slowQuery = (slowQuery + 1) % SLOW_COUNT;
+          break;
+        }
+
+        uint32_t mask = 0;
+        float v = 0.0f;
+        switch (slowQuery) {
+          case SLOW_PIDS:    mask = myELM327.supportedPIDs_1_20(); break;
+          case SLOW_COOLANT: v = myELM327.engineCoolantTemp(); break;
+          case SLOW_VOLT:    v = myELM327.batteryVoltage(); break;
+          case SLOW_IAT:     v = myELM327.intakeAirTemp(); break;
+          case SLOW_STFT:    v = myELM327.shortTermFuelTrimBank_1(); break;
+          case SLOW_LTFT:    v = myELM327.longTermFuelTrimBank_1(); break;
+        }
+        if (myELM327.nb_rx_state == ELM_GETTING_MSG) break;
+
+        if (myELM327.nb_rx_state == ELM_SUCCESS && !isnan(v)) {
+          switch (slowQuery) {
+            case SLOW_PIDS:
+              if (isEngineEcuMask(mask)) {
+                pidMask = mask;
+                sensorSource = pickFuelSource(mask);
+                sendLog("⛽ Витрата палива рахується за: " + String(fuelSourceName(sensorSource)) +
+                        " (PID 01-20: " + String(mask, HEX) + ")", "success");
+              }
+              break;
+            case SLOW_COOLANT: if (v > -40.0f && v < 150.0f) liveTemp = v; break;
+            case SLOW_VOLT:    if (v > 5.0f && v < 20.0f) liveVolt = v; break;
+            case SLOW_IAT:     if (v > -40.0f && v < 100.0f) liveIat = v; break;
+            case SLOW_STFT:    if (fabsf(v) <= 40.0f) liveStft = v; break;
+            case SLOW_LTFT:    if (fabsf(v) <= 40.0f) liveLtft = v; break;
+          }
+        }
+        slowQuery = (slowQuery + 1) % SLOW_COUNT;
+        lastSlowQuery = millis();
+        obdState = STATE_RPM;
         break;
       }
     }
@@ -865,14 +932,19 @@ void loop() {
         }
       }
 
-      // Accurate Fuel Consumption Model for Pajero 4 V6 Gasoline (Idle ~1.4 L/h, Dynamic Highway/City Load)
+      // Fuel flow from the best sensor available; the RPM/speed formula covers sensor dropouts
+      FuelSource fuelSrc = FUEL_MODEL;
       if (liveRpm > 350.0f) {
-        if (liveSpeed <= 3.0f) {
-          liveFuel = (liveRpm / 700.0f) * 1.4f; // ~1.4 L/h idle at ~700 RPM
-        } else {
-          float rpmFactor = (liveRpm / 2000.0f);
-          float speedRatio = (liveSpeed / 100.0f);
-          liveFuel = (rpmFactor * 6.5f) + (speedRatio * speedRatio * 4.5f) + 1.2f;
+        bool airFresh = lastValidAirTime > 0 && (millis() - lastValidAirTime < 4000);
+        if (airFresh) fuelSrc = sensorSource;
+
+        // Trims correct the ECU's own air estimate, so they do not apply to our MAP calculation
+        float trim = liveStft + liveLtft;
+        switch (fuelSrc) {
+          case FUEL_MAF:  liveFuel = fuelFromAir(liveAir, trim); break;
+          case FUEL_MAP:  liveFuel = fuelFromAir(airFromMap(liveRpm, liveAir, liveIat), 0.0f); break;
+          case FUEL_LOAD: liveFuel = fuelFromAir(airFromLoad(liveRpm, liveAir), trim); break;
+          default:        liveFuel = fuelFromModel(liveRpm, liveSpeed); break;
         }
       } else {
         liveFuel = 0.0f;
@@ -893,14 +965,14 @@ void loop() {
       int curSat = 0;
 #endif
 
-      DEBUG_PORT.printf("✅ DATA: RPM: %.0f | Speed: %.0f km/h | Temp: %.0f C | Volt: %.1f V | Fuel: %.1f L/h | Buffer: %d\n", 
-                        liveRpm, liveSpeed, liveTemp, liveVolt, liveFuel, (int)telemetryBuffer.size());
+      DEBUG_PORT.printf("✅ DATA: RPM: %.0f | Speed: %.0f km/h | Temp: %.0f C | Volt: %.1f V | Fuel: %.1f L/h (%s) | Buffer: %d\n", 
+                        liveRpm, liveSpeed, liveTemp, liveVolt, liveFuel, fuelSourceName(fuelSrc), (int)telemetryBuffer.size());
 
       if (dataMutex) xSemaphoreTake(dataMutex, portMAX_DELAY);
       if (telemetryBuffer.size() >= MAX_BUFFER_SIZE) {
         telemetryBuffer.erase(telemetryBuffer.begin());
       }
-      telemetryBuffer.push_back({liveRpm, liveSpeed, liveTemp, liveVolt, liveFuel, dt, curLat, curLon, curAlt, curSat, hasFix});
+      telemetryBuffer.push_back({liveRpm, liveSpeed, liveTemp, liveVolt, liveFuel, dt, curLat, curLon, curAlt, curSat, hasFix, fuelSrc});
       if (dataMutex) xSemaphoreGive(dataMutex);
     }
   }

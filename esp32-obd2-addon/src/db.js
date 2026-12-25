@@ -107,6 +107,25 @@ function initDatabase() {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )`);
 
+    // 6.1 Fuel calibration: uncalibrated totals per estimation method, and the refuels
+    // (each with a snapshot of those totals) they are compared with
+    db.run(`CREATE TABLE IF NOT EXISTS fuel_counters (
+      source TEXT PRIMARY KEY,
+      raw_liters REAL NOT NULL DEFAULT 0,
+      distance_km REAL NOT NULL DEFAULT 0
+    )`);
+    db.run(`CREATE TABLE IF NOT EXISTS refuels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      liters REAL NOT NULL,
+      is_full INTEGER NOT NULL,
+      raw_model REAL NOT NULL,
+      raw_load REAL NOT NULL,
+      raw_map REAL NOT NULL,
+      raw_maf REAL NOT NULL,
+      distance_km REAL NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+
     // Default fuel price & base vehicle odometer if not exists
     db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('fuel_price', '58.50')`);
     db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('odometer_base', '215000')`);

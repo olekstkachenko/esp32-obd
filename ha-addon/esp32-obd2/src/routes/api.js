@@ -4,6 +4,8 @@ const db = require('../db');
 const tripService = require('../services/tripService');
 const fuelScraper = require('../services/fuelScraper');
 const fuelCalibration = require('../services/fuelCalibration');
+const { PERIODS, buildTripReport } = require('../services/reportService');
+const bot = require('../bot');
 
 // In-Memory Ring Buffer for ESP32 Diagnostic Logs
 const MAX_LOGS = 200;
@@ -1056,44 +1058,15 @@ router.get('/reports/summary', async (req, res) => {
 
 router.post('/reports/telegram-summary', async (req, res) => {
   const { period = 'month' } = req.body || {};
+  if (!Object.hasOwn(PERIODS, period)) {
+    return res.status(400).json({ error: `Unknown period. Use one of: ${Object.keys(PERIODS).join(', ')}` });
+  }
   try {
-    const fuelPriceSetting = await db.getAsync("SELECT value FROM settings WHERE key = 'fuel_price'");
-    const fuelPrice = fuelPriceSetting ? (parseFloat(fuelPriceSetting.value) || 58.50) : 58.50;
-
-    let whereClause = '1=1';
-    let periodName = 'за весь час';
-    if (period === 'today' || period === 'day') {
-      whereClause = `DATE(start_time, 'localtime') = DATE('now', 'localtime')`;
-      periodName = 'за сьогодні';
-    } else if (period === 'month') {
-      whereClause = `DATE(start_time) >= DATE('now', '-30 days')`;
-      periodName = 'за останні 30 днів';
-    } else if (period === 'week') {
-      whereClause = `DATE(start_time) >= DATE('now', '-7 days')`;
-      periodName = 'за останні 7 днів';
-    }
-
-    const stats = await db.getAsync(`
-      SELECT COUNT(*) as count,
-             COALESCE(SUM(distance_km), 0) as dist,
-             COALESCE(SUM(fuel_liters), 0) as fuel,
-             COALESCE(AVG(NULLIF(avg_speed, 0)), 0) as speed
-      FROM trips
-      WHERE ${whereClause}
-    `);
-
-    const dist = Math.round((stats.dist || 0) * 10) / 10;
-    const fuel = Math.round((stats.fuel || 0) * 10) / 10;
-    const cost = Math.round(fuel * fuelPrice);
-    const l100 = dist > 0 ? ((fuel / dist) * 100).toFixed(1) : '0.0';
-    const costPerKm = dist > 0 ? (cost / dist).toFixed(2) : '0.00';
-
-    res.json({
-      success: true,
-      message: `Звіт сформовано: ${dist} км, ${fuel} л, ${cost} грн (${periodName})`
-    });
+    const report = await buildTripReport(period);
+    const count = await bot.sendToAllowedUsers(report);
+    res.json({ success: true, message: `Звіт ${PERIODS[period].name} надіслано в Telegram (отримувачів: ${count})` });
   } catch(err) {
-    res.status(500).json({ error: err.message });
+    res.status(502).json({ error: err.message });
   }
 });
 

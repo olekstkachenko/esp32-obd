@@ -15,6 +15,7 @@
 #include <SPIFFS.h>
 
 #include "fuel_model.h"
+#include "speed_filter.h"
 
 #include "esp_bt.h"
 #include "esp_bt_main.h"
@@ -813,13 +814,9 @@ void loop() {
           // Standard OBD-II PID 010D returns vehicle speed directly in km/h (0-255 km/h)
           float s = (float)raw_s;
           
-          // Pajero 4 physical cap: 185 km/h. Discard ELM327 artifacts
-          if (s >= 0.0f && s <= 185.0f) {
-            // Delta-V glitch protection: ignore instant acceleration jump > 35 km/h per second
-            if (liveSpeed <= 0.0f || s <= liveSpeed || (s - liveSpeed) <= 35.0f) {
-              liveSpeed = s;
-              lastValidSpeedTime = millis();
-            }
+          if (isPlausibleSpeed(liveSpeed, s, millis() - lastValidSpeedTime)) {
+            liveSpeed = s;
+            lastValidSpeedTime = millis();
           }
           obdState = STATE_AIR;
         } else if (myELM327.nb_rx_state != ELM_GETTING_MSG) {

@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-concurrency=1 tests/api.test.js tests/scenarios.test.js tests/flash-log.test.js tests/edge-cases.test.js tests/timezone-freshness.test.js tests/chunked-buffer.test.js tests/trip-stats.test.js tests/gps-route.test.js tests/analytics.test.js tests/service-reports.test.js tests/fuel-calibration.test.js tests/auth.test.js",
+    "test": "node --test --test-concurrency=1 tests/api.test.js tests/scenarios.test.js tests/flash-log.test.js tests/edge-cases.test.js tests/timezone-freshness.test.js tests/chunked-buffer.test.js tests/trip-stats.test.js tests/gps-route.test.js tests/analytics.test.js tests/service-reports.test.js tests/fuel-calibration.test.js tests/auth.test.js tests/telegram.test.js",
+    "test:telegram": "node --test tests/telegram.test.js",
     "test:auth": "node --test tests/auth.test.js",
     "test:calibration": "node --test tests/fuel-calibration.test.js",
     "test:service": "node --test tests/service-reports.test.js",

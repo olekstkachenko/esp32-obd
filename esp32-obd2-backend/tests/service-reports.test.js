@@ -204,9 +204,9 @@ test('REPORTS 2: CSV Export with Excel UTF-8 BOM Header', async () => {
   assert.ok(csvBody.includes('Сер. розхід (л/100км)'));
 });
 
-test('REPORTS 3: Telegram Summary Report Generation', async () => {
+test('REPORTS 3: Telegram report says why it cannot be sent', async () => {
   const tgRes = await request('POST', '/api/reports/telegram-summary', { period: 'month' });
-  assert.equal(tgRes.status, 200);
-  assert.equal(tgRes.body.success, true);
-  assert.ok(tgRes.body.message.includes('Звіт сформовано'));
+  assert.equal(tgRes.status, 502);
+  assert.match(tgRes.body.error, /telegram_bot_token/);
+  assert.equal((await request('POST', '/api/reports/telegram-summary', { period: 'constructor' })).status, 400);
 });

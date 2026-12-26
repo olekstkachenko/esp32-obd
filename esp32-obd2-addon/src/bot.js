@@ -1,10 +1,14 @@
 const { Telegraf } = require('telegraf');
 const config = require('./config');
 const { isTelegramUserAllowed } = require('./auth');
+const { buildTripReport } = require('./services/reportService');
 
 let bot = null;
 
-function initBot() {
+// Item titles are typed by the user and may contain Markdown characters
+const escapeMarkdown = (text) => String(text).replace(/[_*`\[]/g, '\\$&');
+
+function createBot() {
   if (!config.TELEGRAM_BOT_TOKEN) {
     console.log("ℹ️ TELEGRAM_BOT_TOKEN not provided, skipping Telegraf bot initialization.");
     return null;
@@ -56,98 +60,34 @@ function initBot() {
         if (kmRem <= 0) icon = '🔴';
         else if (kmRem <= it.interval_km * 0.2) icon = '🟡';
 
-        msg += `${icon} *${it.title}*\n`;
+        msg += `${icon} *${escapeMarkdown(it.title)}*\n`;
         msg += `   ├ Залишок: *${kmRem > 0 ? kmRem.toLocaleString('uk-UA') + ' км' : 'ПРОСТРОЧЕНО (' + Math.abs(kmRem) + ' км)'}*\n`;
         msg += `   └ Інтервал: ${it.interval_km.toLocaleString('uk-UA')} км (остання заміна: ${lastOdo.toLocaleString('uk-UA')} км)\n\n`;
       }
 
-      ctx.replyWithMarkdown(msg);
+      await ctx.replyWithMarkdown(msg);
     } catch(err) {
-      ctx.reply('❌ Помилка отримання даних сервісу: ' + err.message);
+      await ctx.reply('❌ Помилка отримання даних сервісу: ' + err.message);
     }
   });
 
-  bot.command('report', async (ctx) => {
+  const replyWithReport = (period) => async (ctx) => {
     try {
-      const db = require('./db');
-      const stats = await db.getAsync(`
-        SELECT COUNT(*) as count,
-               COALESCE(SUM(distance_km), 0) as dist,
-               COALESCE(SUM(fuel_liters), 0) as fuel,
-               COALESCE(AVG(NULLIF(avg_speed, 0)), 0) as speed
-        FROM trips
-        WHERE DATE(start_time) >= DATE('now', '-30 days')
-      `);
-
-      const fuelSetting = await db.getAsync("SELECT value FROM settings WHERE key = 'fuel_price'");
-      const price = fuelSetting ? (parseFloat(fuelSetting.value) || 58.50) : 58.50;
-
-      const dist = Math.round((stats.dist || 0) * 10) / 10;
-      const fuel = Math.round((stats.fuel || 0) * 10) / 10;
-      const cost = Math.round(fuel * price);
-      const l100 = dist > 0 ? ((fuel / dist) * 100).toFixed(1) : '0.0';
-      const costPerKm = dist > 0 ? (cost / dist).toFixed(2) : '0.00';
-
-      let msg = `📊 *Звіт про поїздки Pajero 4 (за 30 днів)*\n\n`;
-      msg += `🛣️ Загальний пробіг: *${dist.toLocaleString('uk-UA')} км*\n`;
-      msg += `⛽ Витрачено пального: *${fuel} л* (в середньому *${l100} л/100км*)\n`;
-      msg += `💰 Витрати на пальне: *${cost.toLocaleString('uk-UA')} грн* (~${costPerKm} грн/км)\n`;
-      msg += `⚡ Сер. швидкість: *${Math.round(stats.speed || 0)} км/год*\n`;
-      msg += `🔢 Кількість поїздок: *${stats.count || 0}*`;
-
-      ctx.replyWithMarkdown(msg);
+      await ctx.replyWithMarkdown(await buildTripReport(period));
     } catch(err) {
-      ctx.reply('❌ Помилка формування звіту: ' + err.message);
+      await ctx.reply('❌ Помилка формування звіту: ' + err.message);
     }
-  });
+  };
+  bot.command('report', replyWithReport('month'));
+  bot.command('today', replyWithReport('today'));
 
-  bot.command('today', async (ctx) => {
-    try {
-      const db = require('./db');
-      const stats = await db.getAsync(`
-        SELECT COUNT(*) as count,
-               COALESCE(SUM(distance_km), 0) as dist,
-               COALESCE(SUM(duration_seconds), 0) as duration,
-               COALESCE(SUM(fuel_liters), 0) as fuel,
-               COALESCE(AVG(NULLIF(avg_speed, 0)), 0) as speed,
-               COALESCE(MAX(max_speed), 0) as max_speed
-        FROM trips
-        WHERE DATE(start_time, 'localtime') = DATE('now', 'localtime')
-      `);
+  bot.catch((err) => console.error('❌ Telegram bot error:', err.message));
 
-      const fuelSetting = await db.getAsync("SELECT value FROM settings WHERE key = 'fuel_price'");
-      const price = fuelSetting ? (parseFloat(fuelSetting.value) || 58.50) : 58.50;
+  return bot;
+}
 
-      const count = stats ? (stats.count || 0) : 0;
-      const dist = Math.round((stats.dist || 0) * 10) / 10;
-      const durationSec = stats ? (stats.duration || 0) : 0;
-      const fuel = Math.round((stats.fuel || 0) * 10) / 10;
-      const cost = Math.round(fuel * price);
-      const l100 = dist > 0 ? ((fuel / dist) * 100).toFixed(1) : '0.0';
-
-      const durM = Math.floor(durationSec / 60);
-      const durH = Math.floor(durM / 60);
-      const durationText = durH > 0 ? `${durH} год ${durM % 60} хв` : `${durM} хв`;
-
-      const todayStr = new Date().toLocaleDateString('uk-UA', { day: 'numeric', month: 'long', year: 'numeric' });
-
-      let msg = `📅 *Підсумок за сьогодні (${todayStr})*\n\n`;
-      if (count === 0) {
-        msg += `🚗 Сьогодні збережених поїздок ще не було.`;
-      } else {
-        msg += `🔢 Кількість поїздок: *${count}*\n`;
-        msg += `🛣️ Загальний пробіг: *${dist.toLocaleString('uk-UA')} км*\n`;
-        msg += `⏱️ Час у дорозі: *${durationText}*\n`;
-        msg += `⛽ Витрата пального: *${fuel} л* (~*${l100} л/100км*)\n`;
-        msg += `💰 Витрати за день: *${cost.toLocaleString('uk-UA')} грн*\n`;
-        msg += `⚡ Сер. швидкість: *${Math.round(stats.speed || 0)} км/год* (макс: *${Math.round(stats.max_speed || 0)} км/год*)`;
-      }
-
-      ctx.replyWithMarkdown(msg);
-    } catch(err) {
-      ctx.reply('❌ Помилка формування підсумку за день: ' + err.message);
-    }
-  });
+function initBot() {
+  if (!createBot()) return null;
 
   // Clear stuck webhooks before launching polling
   const https = require('https');
@@ -169,6 +109,22 @@ function initBot() {
   return bot;
 }
 
+/** Sends a message to every allowed user. Returns how many received it. */
+async function sendToAllowedUsers(markdown) {
+  if (!bot) throw new Error('Telegram-бот не налаштований: вкажіть telegram_bot_token');
+  if (config.TELEGRAM_ALLOWED_IDS.length === 0) throw new Error('Немає отримувачів: вкажіть telegram_allowed_ids');
+
+  const results = await Promise.allSettled(
+    config.TELEGRAM_ALLOWED_IDS.map((id) => bot.telegram.sendMessage(id, markdown, { parse_mode: 'Markdown' }))
+  );
+  const failed = results.filter((r) => r.status === 'rejected');
+  failed.forEach((r) => console.error('❌ Telegram send failed:', r.reason.message));
+  if (failed.length === results.length) {
+    throw new Error(`Telegram не прийняв повідомлення (${failed[0].reason.message}). Перевірте ID і чи натиснули ви /start у боті`);
+  }
+  return results.length - failed.length;
+}
+
 function stopBot() {
   if (bot) {
     console.log('🤖 Stopping Telegraf bot...');
@@ -177,6 +133,8 @@ function stopBot() {
 }
 
 module.exports = {
+  createBot,
+  sendToAllowedUsers,
   initBot,
   stopBot
 };

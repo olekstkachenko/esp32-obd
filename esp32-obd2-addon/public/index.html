@@ -368,22 +368,10 @@
 
         <!-- ================= GAS STATIONS VIEW ================= -->
         <div id="viewGas" style="display: none; flex-direction: column; gap: 20px;">
-            <div class="trips-header-bar">
-                <div>
-                    <div class="trip-header" style="font-size: 1.1rem; color: #fff;">Ціни на бензин А-95 (звичайний)</div>
-                    <div id="fuelLastUpdated" style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 2px;">Оновлюється кілька разів на день</div>
-                </div>
-                <button class="btn-sm btn-primary" id="btnRefreshGas" onclick="refreshGasStations()">🔄 Оновити зараз</button>
-            </div>
-
-            <div id="gasStationsList" class="gas-stations-grid">
-                <!-- Gas station cards inserted dynamically -->
-            </div>
-
             <!-- Fuel calibration by refuels -->
             <div class="glass-panel" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
                 <div>
-                    <div class="trip-header" style="font-size: 1.1rem; color: #fff;">⛽ Калібрування витрати за заправками</div>
+                    <div class="trip-header" style="font-size: 1.1rem; color: #fff;">⛽ Записати заправку</div>
                     <div id="calibrationState" style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 4px;">--</div>
                 </div>
                 <div style="font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5;">
@@ -400,6 +388,18 @@
                     <button class="btn-sm btn-primary" onclick="addRefuel()">💾 Записати</button>
                 </div>
                 <div id="refuelsList" style="display: flex; flex-direction: column; gap: 8px;"></div>
+            </div>
+
+            <div class="trips-header-bar">
+                <div>
+                    <div class="trip-header" style="font-size: 1.1rem; color: #fff;">Ціни на бензин А-95 (звичайний)</div>
+                    <div id="fuelLastUpdated" style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 2px;">Оновлюється кілька разів на день</div>
+                </div>
+                <button class="btn-sm btn-primary" id="btnRefreshGas" onclick="refreshGasStations()">🔄 Оновити зараз</button>
+            </div>
+
+            <div id="gasStationsList" class="gas-stations-grid">
+                <!-- Gas station cards inserted dynamically -->
             </div>
         </div>
 
